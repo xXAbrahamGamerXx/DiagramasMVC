@@ -462,6 +462,27 @@ class ProyectoController extends Controller {
     }
 
     /** Resuelve ruta en disco desde nombre_disco (plano o cifrado legacy) */
+    /** Maestros y admins pueden revisar cualquier proyecto; los demás solo si son miembros. */
+    private function puedeVerProyecto(PDO $conn, int $uid, int $pid): bool {
+        if (in_array(SessionManager::usuarioRol(), ['maestro', 'admin'], true)) return true;
+        if ($pid <= 0) return false;
+        $st = $conn->prepare("SELECT 1 FROM proyecto_miembros WHERE proyecto_id=:p AND usuario_id=:u");
+        $st->execute([':p' => $pid, ':u' => $uid]);
+        return (bool)$st->fetchColumn();
+    }
+
+    /** Dueño del diagrama, miembro de un proyecto que lo contiene, o maestro/admin. */
+    private function puedeVerDiagrama(PDO $conn, int $uid, int $did): bool {
+        if (in_array(SessionManager::usuarioRol(), ['maestro', 'admin'], true)) return true;
+        $st = $conn->prepare(
+            "SELECT 1 FROM diagramas d WHERE d.id=:d AND (d.usuario_id=:u OR EXISTS (
+                SELECT 1 FROM proyecto_diagramas pd JOIN proyecto_miembros pm
+                  ON pm.proyecto_id=pd.proyecto_id AND pm.usuario_id=:u2 WHERE pd.diagrama_id=d.id))"
+        );
+        $st->execute([':d' => $did, ':u' => $uid, ':u2' => $uid]);
+        return (bool)$st->fetchColumn();
+    }
+
     private function resolveArchivoRuta(string $stored, int $proyectoId = 0): string {
         $stored = trim($stored);
         if ($stored === '') return '';
@@ -538,6 +559,10 @@ class ProyectoController extends Controller {
             header('Content-Length: ' . filesize($fullPath));
             header('Cache-Control: private, max-age=3600');
             header('X-Content-Type-Options: nosniff');
+            // HTML y SVG subidos por usuarios se muestran aislados (sin scripts ni acceso a la sesión)
+            if (in_array(strtolower(pathinfo($row['nombre_original'], PATHINFO_EXTENSION)), ['html','htm','svg','xml'], true)) {
+                header("Content-Security-Policy: sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'");
+            }
             readfile($fullPath);
         } catch (Exception $e) {
             http_response_code(500); echo 'Error: ' . $e->getMessage();
@@ -611,6 +636,11 @@ class ProyectoController extends Controller {
             try { $conn->exec("ALTER TABLE proyecto_observaciones ADD COLUMN IF NOT EXISTS tipo_obs ENUM('observacion','reporte_error') NOT NULL DEFAULT 'observacion'"); } catch(\Exception $ex2) {}
             // Auto-add padre_id for threaded replies (V46)
             try { $conn->exec("ALTER TABLE proyecto_observaciones ADD COLUMN IF NOT EXISTS padre_id INT NULL DEFAULT NULL"); } catch(\Exception $ex3) {}
+
+            $permitido = $proyectoId
+                ? $this->puedeVerProyecto($conn, $uid, $proyectoId)
+                : $this->puedeVerDiagrama($conn, $uid, $diagramaId);
+            if (!$permitido) { echo json_encode(['observaciones'=>[], 'error'=>'Sin acceso']); exit(); }
 
             if ($diagramaId) {
                 $st = $conn->prepare(
@@ -1029,6 +1059,13 @@ class ProyectoController extends Controller {
             $conn = $db->getConnection();
             try { $conn->exec("ALTER TABLE proyecto_observaciones ADD COLUMN IF NOT EXISTS padre_id INT NULL DEFAULT NULL"); } catch(\Exception $ex) {}
 
+            $stO = $conn->prepare("SELECT proyecto_id FROM proyecto_observaciones WHERE id=:o");
+            $stO->execute([':o' => $obsId]);
+            $pidObs = (int)$stO->fetchColumn();
+            if (!$this->puedeVerProyecto($conn, (int)SessionManager::usuarioId(), $pidObs)) {
+                echo json_encode(['replies'=>[], 'error'=>'Sin acceso']); exit();
+            }
+
             $st = $conn->prepare(
                 "SELECT o.*, u.nombre_completo AS autor_nombre, u.username AS autor_username,
                         u.rol AS rol_autor, d.titulo AS diagrama_titulo
@@ -1379,6 +1416,9 @@ class ProyectoController extends Controller {
         if (!$pid) { echo json_encode(['calificaciones'=>[]]); exit(); }
         try {
             $db = new Database(); $conn = $db->getConnection();
+            if (!$this->puedeVerProyecto($conn, (int)SessionManager::usuarioId(), $pid)) {
+                echo json_encode(['calificaciones'=>[], 'error'=>'Sin acceso']); exit();
+            }
             $st = $conn->prepare(
                 "SELECT pd.diagrama_id,pd.calificacion,pd.comentario_cal,pd.fecha_cal,
                         u.nombre_completo AS calificado_por_nombre, d.titulo, d.tipo_diagrama

@@ -2,14 +2,9 @@
 /**
  * app/core/Assets.php — Gestor de assets offline/online
  *
- * Detecta si las dependencias locales están instaladas.
- * Si sí → sirve archivos locales (funciona sin internet).
- * Si no → cae de vuelta al CDN (requiere internet).
- *
- * Para instalar las dependencias locales, ejecuta UNA VEZ:
- *   php instalar_offline.php
- * O abre en el navegador:
- *   http://localhost/Proyectos/DiagramasMVC/instalar_offline.php
+ * Bootstrap y Bootstrap Icons vienen incluidos en public/assets/vendor/,
+ * así que el sistema funciona sin internet. Si esa carpeta faltara,
+ * se usa el CDN como respaldo (requiere internet).
  */
 class Assets {
 

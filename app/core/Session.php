@@ -36,6 +36,10 @@ class SessionManager {
     }
 
     public static function iniciarSesion($usuario) {
+        // Nuevo identificador de sesión al entrar (evita fijación de sesión)
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_regenerate_id(true);
+        }
         $_SESSION['user_id']    = $usuario['id'];
         $_SESSION['username']   = $usuario['username'];
         $_SESSION['nombre']     = $usuario['nombre_completo'];

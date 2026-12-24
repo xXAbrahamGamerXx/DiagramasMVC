@@ -1,6 +1,16 @@
 # Todo el tráfico pasa por index.php (front controller)
 Options -Indexes
+DirectoryIndex index.php
+
 RewriteEngine On
+
+# Nunca servir archivos ocultos (.git, .env, .htaccess...), los scripts SQL
+# y notas del proyecto, ni el código fuente de la API en Node.
+RewriteRule (^|/)\. - [F,L]
+RewriteRule ^basededatos\+info(/|$) - [F,L]
+RewriteRule ^api/diagramas-api(/|$) - [F,L]
+RewriteRule ^router\.php$ - [F,L]
+
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d
 RewriteRule ^ index.php [QSA,L]

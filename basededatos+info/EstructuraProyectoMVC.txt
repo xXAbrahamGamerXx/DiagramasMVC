@@ -66,7 +66,7 @@ DiagramasMVC/
 │
 └── basededatos+info/
     ├── Base/
-    │   └── diagramas_v2.sql
+    │   └── diagramas_MASTER_v33.sql
     ├── Readme_MVC.txt                # Guía de instalación y rutas
     ├── EstructuraProyectoMVC.txt     # Este archivo
     └── ...                           # Documentación original

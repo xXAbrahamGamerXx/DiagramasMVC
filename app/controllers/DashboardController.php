@@ -227,7 +227,7 @@ class DashboardController extends Controller {
             $conn->prepare(
                 "INSERT INTO user_config (user_id, theme, primary_color, primary2_color, sidebar_color)
                  VALUES (:uid, :t, :p1, :p2, :sb)
-                 ON DUPLICATE KEY UPDATE theme=:t, primary_color=:p1, primary2_color=:p2, sidebar_color=:sb"
+                 ON DUPLICATE KEY UPDATE theme=VALUES(theme), primary_color=VALUES(primary_color), primary2_color=VALUES(primary2_color), sidebar_color=VALUES(sidebar_color)"
             )->execute([':uid' => $uid, ':t' => $theme, ':p1' => $primary, ':p2' => $primary2, ':sb' => $sidebar]);
             echo json_encode(['success' => true]);
         } catch (Exception $e) {

@@ -7,12 +7,24 @@
  */
 class EditorController extends Controller {
 
+    /** Tipos de diagrama UML que entiende el editor */
+    const TIPOS_VALIDOS = [
+        'usecase','class','sequence','activity','state','component','deployment',
+        'object','communication','timing','package','composite','profile','overview',
+    ];
+
+    /** Devuelve el tipo pedido si es válido; si no, 'usecase'. */
+    private function tipoValido($tipo): string {
+        $tipo = is_string($tipo) ? trim($tipo) : '';
+        return in_array($tipo, self::TIPOS_VALIDOS, true) ? $tipo : 'usecase';
+    }
+
     /** GET /editor */
     public function index() {
         SessionManager::verificarAcceso();
 
-        $diagrama_id   = $_GET['id'] ?? null;
-        $proyecto_id   = $_GET['proyecto'] ?? null;   // ← nuevo: proyecto de contexto
+        $diagrama_id   = !empty($_GET['id']) ? (int)$_GET['id'] : null;
+        $proyecto_id   = !empty($_GET['proyecto']) ? (int)$_GET['proyecto'] : null;   // proyecto de contexto
         $diagrama_data = null;
         $tipo_diagrama = 'usecase';
 
@@ -35,10 +47,10 @@ class EditorController extends Controller {
                 // BD no disponible — abrir editor en blanco
                 error_log('EditorController::index BD error: ' . $e->getMessage());
                 $diagrama_data = null;
-                $tipo_diagrama = $_GET['tipo'] ?? 'usecase';
+                $tipo_diagrama = $this->tipoValido($_GET['tipo'] ?? 'usecase');
             }
         } else {
-            $tipo_diagrama = $_GET['tipo'] ?? 'usecase';
+            $tipo_diagrama = $this->tipoValido($_GET['tipo'] ?? 'usecase');
         }
 
         try {
@@ -86,8 +98,10 @@ class EditorController extends Controller {
                 throw new Exception('No se recibieron datos');
             }
 
-            if (empty($data['titulo'])) $data['titulo'] = 'Diagrama sin título';
-            if (empty($data['tipo']))   $data['tipo']   = 'usecase';
+            $data['titulo'] = trim((string)($data['titulo'] ?? ''));
+            if ($data['titulo'] === '') $data['titulo'] = 'Diagrama sin título';
+            $data['titulo'] = mb_substr($data['titulo'], 0, 200);
+            $data['tipo']   = $this->tipoValido($data['tipo'] ?? 'usecase');
 
             $contenido = $data['contenido'] ?? [];
             if (is_string($contenido)) {
@@ -96,7 +110,9 @@ class EditorController extends Controller {
 
             $model      = new DiagramModel();
             $usuario_id = SessionManager::usuarioId();
-            $nombreArchivo = $data['nombre_archivo'] ?? null;
+            $nombreArchivo = isset($data['nombre_archivo'])
+                ? (preg_replace('/[^A-Za-z0-9_\-]/', '', (string)$data['nombre_archivo']) ?: null)
+                : null;
             $proyecto_id   = isset($data['proyecto_id']) ? (int)$data['proyecto_id'] : 0;
 
             if (!empty($data['id'])) {
@@ -111,6 +127,10 @@ class EditorController extends Controller {
                     $resultado['nueva_version'] = $resultado['version'] ?? 1;
                 }
             } else {
+                // Diagrama nuevo sin nombre propio: numerarlo para no chocar con otro igual
+                if (in_array($data['titulo'], ['Diagrama sin título', 'Mi_diagrama', 'Sin título', 'Nuevo Diagrama'], true)) {
+                    $data['titulo'] = $model->tituloDisponible($usuario_id, 'Diagrama sin título', $data['tipo']);
+                }
                 $resultado = $model->guardar(
                     $usuario_id, $data['titulo'], $data['tipo'], $contenido,
                     $data['descripcion'] ?? '', $data['etiquetas'] ?? '',
@@ -135,19 +155,21 @@ class EditorController extends Controller {
                             )->execute([':p'=>$proyecto_id, ':d'=>$diagrama_id_nuevo, ':u'=>$usuario_id]);
                             $resultado['proyecto_ligado'] = $proyecto_id;
                         } else {
-                            // Si el autor creó el diagrama desde el contexto del proyecto pero no está en miembros,
-                            // auto-unir como 'editor' y ligar el diagrama. Esto evita que el diagrama "desaparezca"
-                            // del proyecto cuando se creó desde el editor con ?proyecto=ID.
-                            try {
-                                $conn2->prepare("INSERT INTO proyecto_miembros (proyecto_id,usuario_id,rol) VALUES (:p,:u,'editor')")
+                            // Solo el creador del proyecto puede volver a unirse (como owner) y ligar.
+                            // Cualquier otro usuario necesita ser miembro: así nadie entra a un proyecto ajeno.
+                            $own = $conn2->prepare("SELECT 1 FROM proyectos WHERE id=:p AND creador_id=:u");
+                            $own->execute([':p'=>$proyecto_id, ':u'=>$usuario_id]);
+                            if ($own->fetch()) {
+                                $conn2->prepare("INSERT IGNORE INTO proyecto_miembros (proyecto_id,usuario_id,rol) VALUES (:p,:u,'owner')")
                                       ->execute([':p'=>$proyecto_id, ':u'=>$usuario_id]);
                                 $conn2->prepare(
                                     "INSERT IGNORE INTO proyecto_diagramas (proyecto_id, diagrama_id, agregado_por)
                                      VALUES (:p, :d, :u)"
                                 )->execute([':p'=>$proyecto_id, ':d'=>$diagrama_id_nuevo, ':u'=>$usuario_id]);
                                 $resultado['proyecto_ligado'] = $proyecto_id;
-                                $resultado['auto_unido_a_proyecto'] = true;
-                            } catch (Exception $ex) { /* silencioso */ }
+                            } else {
+                                $resultado['aviso'] = 'El diagrama se guardó, pero no se ligó al proyecto porque no eres miembro.';
+                            }
                         }
                     } catch (Exception $ex) { /* silencioso */ }
                 }
@@ -210,12 +232,60 @@ class EditorController extends Controller {
         exit();
     }
 
+    // ── Historial de versiones ───────────────────────────────────────
+
+    /** POST /api/diagramas/version  { id, comentario } — guarda una versión con nombre */
+    public function crearVersion() {
+        header('Content-Type: application/json');
+        SessionManager::verificarAcceso();
+        $data = json_decode(file_get_contents('php://input'), true) ?: [];
+        $id   = (int)($data['id'] ?? 0);
+        if (!$id) { echo json_encode(['success' => false, 'error' => 'Guarda el diagrama antes de crear una versión']); exit(); }
+        $model = new DiagramModel();
+        echo json_encode($model->crearVersion($id, (int)SessionManager::usuarioId(), (string)($data['comentario'] ?? '')), JSON_UNESCAPED_UNICODE);
+        exit();
+    }
+
+    /** GET /api/diagramas/versiones?id=  — lista de versiones */
+    public function listarVersiones() {
+        header('Content-Type: application/json');
+        SessionManager::verificarAcceso();
+        $id = (int)($_GET['id'] ?? 0);
+        $model = new DiagramModel();
+        if (!$id || !$this->puedeVer($model, $id)) {
+            echo json_encode(['success' => false, 'error' => 'Diagrama no encontrado o sin permiso']); exit();
+        }
+        echo json_encode(['success' => true, 'versiones' => $model->listarVersiones($id)], JSON_UNESCAPED_UNICODE);
+        exit();
+    }
+
+    /** GET /api/diagramas/version?id=&v=  — contenido de una versión */
+    public function obtenerVersion() {
+        header('Content-Type: application/json');
+        SessionManager::verificarAcceso();
+        $id = (int)($_GET['id'] ?? 0);
+        $v  = (int)($_GET['v'] ?? 0);
+        $model = new DiagramModel();
+        if (!$id || !$v || !$this->puedeVer($model, $id)) {
+            echo json_encode(['success' => false, 'error' => 'Diagrama no encontrado o sin permiso']); exit();
+        }
+        $ver = $model->obtenerVersion($id, $v);
+        echo json_encode($ver ? ['success' => true, 'version' => $ver] : ['success' => false, 'error' => 'Versión no encontrada'], JSON_UNESCAPED_UNICODE);
+        exit();
+    }
+
+    private function puedeVer(DiagramModel $model, int $id): bool {
+        $uid = (int)SessionManager::usuarioId();
+        if ($model->obtenerAccesible($id, $uid)) return true;
+        return in_array(SessionManager::usuarioRol(), ['maestro', 'admin'], true) && $model->obtenerCualquiera($id);
+    }
+
     /** GET /editor-api — Vista del editor para uso via API externa */
     public function apiView() {
         SessionManager::verificarAcceso();
-        $diagrama_id   = $_GET['id']      ?? null;
-        $tipo_diagrama = $_GET['tipo']    ?? 'usecase';
-        $proyecto_id   = $_GET['proyecto']?? null;
+        $diagrama_id   = isset($_GET['id']) ? (int)$_GET['id'] : null;
+        $tipo_diagrama = $this->tipoValido($_GET['tipo'] ?? 'usecase');
+        $proyecto_id   = isset($_GET['proyecto']) ? (int)$_GET['proyecto'] : null;
         $diagrama_data = null;
 
         if ($diagrama_id) {

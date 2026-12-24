@@ -21,24 +21,10 @@ class DiagramModel extends Model {
                 $contenido = json_decode($contenido, true) ?: [];
             }
 
-            // ── Anti-duplicado: si ya existe un diagrama con el mismo archivo
-            // para este usuario (por si el JS perdió el id), redirigir a actualizar.
-            if ($nombreArchivo) {
-                $rutaBuscar = 'uploads/usuario_' . $usuario_id . '/' . $nombreArchivo . '.json';
-                $stmtCheck  = $this->conn->prepare(
-                    "SELECT id FROM diagramas WHERE usuario_id = :uid AND archivo_ruta = :ruta LIMIT 1"
-                );
-                $stmtCheck->execute([':uid' => $usuario_id, ':ruta' => $rutaBuscar]);
-                $existeId = $stmtCheck->fetchColumn();
-                if ($existeId) {
-                    // Ya existe — delegar a actualizar en vez de duplicar
-                    if ($this->conn->inTransaction()) $this->conn->rollBack();
-                    return $this->actualizar(
-                        (int)$existeId, $usuario_id, $titulo, $tipo, $contenido,
-                        $descripcion, $etiquetas, $nombreArchivo
-                    );
-                }
-            }
+            // Nota: el archivo JSON siempre lleva el ID del diagrama en su nombre
+            // (ver sanitizarNombreArchivo). Antes se usaba el nombre que mandaba el
+            // navegador y dos diagramas con el mismo título compartían archivo y se
+            // sobreescribían entre sí.
 
             // 1a. Validar que no exista ya un diagrama con mismo titulo+tipo para este usuario
             $stmtDup = $this->conn->prepare(
@@ -73,7 +59,7 @@ class DiagramModel extends Model {
 
             // 2. Escribir archivo JSON con nombre basado en título sanitizado
             $fm             = new FileManager($usuario_id);
-            $archNombre     = $nombreArchivo ?: $this->sanitizarNombreArchivo($titulo, $id);
+            $archNombre     = $this->sanitizarNombreArchivo($titulo, $id);
             $result         = $fm->guardarDiagrama($contenido, $titulo, $id, $archNombre);
             if (!$result['success']) {
                 throw new Exception("Error al escribir archivo: " . ($result['error'] ?? ''));
@@ -89,10 +75,10 @@ class DiagramModel extends Model {
             $stmt2->execute();
 
             $this->conn->commit();
-            return ['success' => true, 'id' => $id];
+            return ['success' => true, 'id' => $id, 'titulo' => $titulo];
 
         } catch (Exception $e) {
-            $this->conn->rollBack();
+            if ($this->conn->inTransaction()) $this->conn->rollBack();
             error_log("DiagramModel::guardar — " . $e->getMessage());
             return ['success' => false, 'error' => $e->getMessage()];
         }
@@ -115,7 +101,7 @@ class DiagramModel extends Model {
             // 1. Sobreescribir el archivo JSON (nombre basado en título)
             // Si hay archivo viejo con nombre diferente, borrarlo para evitar huérfanos
             $fm         = new FileManager($usuario_id);
-            $archNombre = $nombreArchivo ?: $this->sanitizarNombreArchivo($titulo, $diagrama_id);
+            $archNombre = $this->sanitizarNombreArchivo($titulo, (int)$diagrama_id);
 
             // Borrar archivo viejo si el nombre cambió
             $stmtOld = $this->conn->prepare("SELECT archivo_ruta FROM diagramas WHERE id = :id");
@@ -294,8 +280,9 @@ class DiagramModel extends Model {
             if (!$this->verificarPropiedad($diagrama_id, $usuario_id)) {
                 throw new Exception('Sin permiso para renombrar este diagrama');
             }
-            $titulo = trim($nuevo_titulo);
-            if (empty($titulo)) throw new Exception('El título no puede estar vacío');
+            $titulo = trim((string)$nuevo_titulo);
+            if ($titulo === '') throw new Exception('El título no puede estar vacío');
+            $titulo = mb_substr($titulo, 0, 200);
             $stmt = $this->conn->prepare(
                 "UPDATE diagramas SET titulo=:t, fecha_modificacion=NOW() WHERE id=:id AND usuario_id=:uid"
             );
@@ -317,20 +304,16 @@ class DiagramModel extends Model {
         $original = $this->obtener($diagrama_id, $usuario_id);
         if (!$original) return ['success' => false, 'error' => 'Diagrama no encontrado'];
 
-        // Generar nombre de archivo único para que guardar() no lo detecte
-        // como duplicado por nombre y lo rediriga a actualizar
-        $tituloBase = preg_replace('/[^a-zA-Z0-9_\-]/', '_', $original['titulo']);
-        $tituloBase = trim(substr($tituloBase, 0, 40), '_');
-        $nombreArchivo = $tituloBase . '_copia_' . time();
+        // Título libre: "X (copia)", "X (copia) 2", "X (copia) 3"…
+        $titulo = $this->tituloDisponible($usuario_id, mb_substr($original['titulo'], 0, 180) . ' (copia)', $original['tipo_diagrama']);
 
         return $this->guardar(
             $usuario_id,
-            $original['titulo'] . ' (copia)',
+            $titulo,
             $original['tipo_diagrama'],
             $original['contenido'] ?? [],
             $original['descripcion'] ?? '',
-            $original['etiquetas'] ?? '',
-            $nombreArchivo
+            $original['etiquetas'] ?? ''
         );
     }
 
@@ -392,6 +375,8 @@ class DiagramModel extends Model {
                 $st->execute();
                 $s[$key] = $st->fetchColumn();
             }
+            $s['total_diagramas'] = (int)$s['total_diagramas'];
+            $s['espacio_usado']   = (int)$s['espacio_usado'];
 
             $st = $this->conn->prepare(
                 "SELECT tipo_diagrama, COUNT(*) AS count FROM diagramas WHERE usuario_id=:u GROUP BY tipo_diagrama ORDER BY count DESC"
@@ -437,6 +422,73 @@ class DiagramModel extends Model {
             $nombre = $nombre . '_' . $id;
         }
         return $nombre;
+    }
+
+    /**
+     * Devuelve un título libre para el usuario y tipo: "Base", "Base 2", "Base 3"…
+     * Se usa cuando el diagrama se guarda sin nombre propio.
+     */
+    public function tituloDisponible($usuario_id, string $base, string $tipo): string {
+        $st = $this->conn->prepare(
+            "SELECT titulo FROM diagramas WHERE usuario_id=:u AND tipo_diagrama=:t AND (titulo=:b OR titulo LIKE :l)"
+        );
+        $st->execute([':u'=>$usuario_id, ':t'=>$tipo, ':b'=>$base, ':l'=>$base . ' %']);
+        $usados = array_flip($st->fetchAll(PDO::FETCH_COLUMN));
+        if (!isset($usados[$base])) return $base;
+        for ($n = 2; $n < 10000; $n++) {
+            if (!isset($usados["$base $n"])) return "$base $n";
+        }
+        return $base . ' ' . uniqid();
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // HISTORIAL DE VERSIONES (tabla versiones_diagrama)
+    // ─────────────────────────────────────────────────────────────────
+
+    /** Guarda una foto del contenido actual del diagrama con un comentario. Solo el dueño. */
+    public function crearVersion(int $diagrama_id, int $usuario_id, string $comentario): array {
+        try {
+            $d = $this->obtener($diagrama_id, $usuario_id);
+            if (!$d) throw new Exception('Sin permiso o diagrama no encontrado');
+            $json = json_encode($d['contenido'] ?? [], JSON_UNESCAPED_UNICODE);
+            $comentario = mb_substr(trim($comentario), 0, 255);
+            if ($comentario === '') $comentario = 'Versión ' . (int)$d['version'];
+            $st = $this->conn->prepare(
+                "INSERT INTO versiones_diagrama (diagrama_id, version, contenido_json, comentario)
+                 VALUES (:d, :v, :c, :m)
+                 ON DUPLICATE KEY UPDATE contenido_json = VALUES(contenido_json),
+                                         comentario = VALUES(comentario), fecha_guardado = NOW()"
+            );
+            $st->execute([':d' => $diagrama_id, ':v' => (int)$d['version'], ':c' => $json, ':m' => $comentario]);
+            return ['success' => true, 'version' => (int)$d['version'], 'comentario' => $comentario];
+        } catch (Exception $e) {
+            error_log('DiagramModel::crearVersion — ' . $e->getMessage());
+            return ['success' => false, 'error' => $e->getMessage()];
+        }
+    }
+
+    /** Lista las versiones guardadas (sin el contenido). */
+    public function listarVersiones(int $diagrama_id): array {
+        $st = $this->conn->prepare(
+            "SELECT version, comentario, fecha_guardado, CHAR_LENGTH(contenido_json) AS tamano
+             FROM versiones_diagrama WHERE diagrama_id = :d ORDER BY version DESC"
+        );
+        $st->execute([':d' => $diagrama_id]);
+        return $st->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    /** Devuelve el contenido de una versión. */
+    public function obtenerVersion(int $diagrama_id, int $version): ?array {
+        $st = $this->conn->prepare(
+            "SELECT version, comentario, fecha_guardado, contenido_json
+             FROM versiones_diagrama WHERE diagrama_id = :d AND version = :v"
+        );
+        $st->execute([':d' => $diagrama_id, ':v' => $version]);
+        $row = $st->fetch(PDO::FETCH_ASSOC);
+        if (!$row) return null;
+        $row['contenido'] = json_decode($row['contenido_json'] ?? '[]', true) ?: [];
+        unset($row['contenido_json']);
+        return $row;
     }
 
     public function verificarPropiedad($diagrama_id, $usuario_id) {

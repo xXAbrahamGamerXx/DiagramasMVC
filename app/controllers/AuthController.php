@@ -225,7 +225,8 @@ class AuthController extends Controller {
         }
 
         // Éxito — iniciar sesión de emergencia limitada
-        session_start();
+        if (session_status() !== PHP_SESSION_ACTIVE) session_start();
+        session_regenerate_id(true);
         $_SESSION['emergency_mode']    = true;
         $_SESSION['emergency_ip']      = $ip;
         $_SESSION['emergency_time']    = $now;
@@ -303,7 +304,7 @@ class AuthController extends Controller {
     public function setupEmergency() {
         header('Content-Type: application/json');
 
-        if (!SessionManager::estaLogueado() || ($_SESSION['user_rol'] ?? '') !== 'admin') {
+        if (!SessionManager::estaLogueado() || !SessionManager::esAdmin()) {
             echo json_encode(['success' => false, 'error' => 'No autorizado']); exit();
         }
 
@@ -327,7 +328,7 @@ class AuthController extends Controller {
 
         $stored = [
             'username_hash' => hash('sha256', $username . $salt),
-            'password_hash' => password_hash($password . $pepper, PASSWORD_ARGON2ID ?? PASSWORD_BCRYPT, ['cost' => 12]),
+            'password_hash' => (defined('PASSWORD_ARGON2ID') ? password_hash($password . $pepper, PASSWORD_ARGON2ID) : password_hash($password . $pepper, PASSWORD_BCRYPT, ['cost' => 12])),
             'salt'          => $salt,
             'pepper'        => $pepper,
             'created_at'    => date('Y-m-d H:i:s'),

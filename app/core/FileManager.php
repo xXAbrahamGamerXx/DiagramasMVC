@@ -10,6 +10,9 @@
  * En la arquitectura MVC los archivos se guardan en public/uploads/usuario_N/
  */
 class FileManager {
+
+    /** .htaccess que bloquea el acceso web (Apache 2.4 y 2.2) */
+    const HTACCESS_DENY = "<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order Deny,Allow\n    Deny from all\n</IfModule>\n";
     private $basePath;
     private $usuarioId;
 
@@ -25,7 +28,7 @@ class FileManager {
         $dir = $this->basePath . 'usuario_' . $uid;
         if (!is_dir($dir)) {
             mkdir($dir, 0755, true);
-            file_put_contents($dir . DIRECTORY_SEPARATOR . '.htaccess', "Order Deny,Allow\nDeny from all\n");
+            file_put_contents($dir . DIRECTORY_SEPARATOR . '.htaccess', self::HTACCESS_DENY);
         }
         return $dir;
     }
@@ -36,7 +39,7 @@ class FileManager {
         $dir  = $base . 'usuario_' . $usuarioId;
         if (!is_dir($dir)) {
             if (!mkdir($dir, 0755, true)) return false;
-            file_put_contents($dir . DIRECTORY_SEPARATOR . '.htaccess', "Order Deny,Allow\nDeny from all\n");
+            file_put_contents($dir . DIRECTORY_SEPARATOR . '.htaccess', self::HTACCESS_DENY);
         }
         return true;
     }
@@ -55,7 +58,7 @@ class FileManager {
                 $dir = $base . 'usuario_' . $uid;
                 if (!is_dir($dir)) {
                     mkdir($dir, 0755, true);
-                    file_put_contents($dir . DIRECTORY_SEPARATOR . '.htaccess', "Order Deny,Allow\nDeny from all\n");
+                    file_put_contents($dir . DIRECTORY_SEPARATOR . '.htaccess', self::HTACCESS_DENY);
                     $creadas++;
                 }
             }
@@ -103,9 +106,12 @@ class FileManager {
             if (!is_dir($dir)) $this->crearCarpetaUsuario($this->usuarioId);
 
             // Nombre del archivo: usar nombre sanitizado si se provee, si no diagrama_{id}
-            $nombreBase = isset($nombreArchivo) && $nombreArchivo
-                ? $nombreArchivo
-                : 'diagrama_' . $diagramaId;
+            // Solo letras, números, guion y guion bajo: evita escribir fuera de la carpeta del usuario
+            $nombreBase = preg_replace('/[^A-Za-z0-9_\-]/', '', (string)($nombreArchivo ?? ''));
+            $nombreBase = substr($nombreBase, 0, 80);
+            if ($nombreBase === '') {
+                $nombreBase = 'diagrama_' . (int)$diagramaId;
+            }
             $file = $nombreBase . '.json';
             $path = $dir . DIRECTORY_SEPARATOR . $file;
 

@@ -62,7 +62,7 @@ DiagramasMVC/
 │
 └── basededatos+info/
     ├── Base/
-    │   └── diagramas_v2.sql     ← Script SQL para crear las tablas
+    │   └── diagramas_MASTER_v33.sql ← Script SQL único: crea la base, las tablas y los usuarios de prueba
     └── ...                      ← Documentación del proyecto
 
 
