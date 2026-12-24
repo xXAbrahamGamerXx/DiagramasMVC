@@ -2184,7 +2184,7 @@ function renderDB() {
                 <div class="section-card">
                     <div class="card-header"><i class="bi bi-gear text-warning"></i><h5>Configurar Conexión</h5></div>
                     <div class="card-body">
-                        <p class="text-muted small mb-3">Edita <code>config/database.php</code> con tus credenciales de XAMPP/MySQL.</p>
+                        <p class="text-muted small mb-3">Guarda aquí tus credenciales de MySQL (se escriben en <code>app/core/Database.php</code>).</p>
                         <div class="mb-2">
                             <label class="small text-muted mb-1 d-block">Host</label>
                             <input type="text" id="cf_host" class="form-control-dark w-100" placeholder="localhost" value="localhost">
@@ -3677,7 +3677,7 @@ function renderDocs() {
 │   │   ├── Router.php          — Enrutador: parsea URL y despacha al controlador
 │   │   ├── Controller.php      — Clase base: helpers json(), redirigir(), getJsonInput()
 │   │   ├── Model.php           — Clase base: inyecta conexión PDO
-│   │   ├── Database.php        — Singleton PDO (lee config/database.php)
+│   │   ├── Database.php        — Conexión PDO (credenciales de la BD)
 │   │   ├── Session.php         — SessionManager: login, roles, emergencia, expiración
 │   │   ├── Assets.php          — Helper de URLs de assets (CSS, JS, vendor)
 │   │   └── FileManager.php     — CRUD de archivos JSON en uploads/usuario_N/
@@ -3998,7 +3998,7 @@ function renderDocs() {
                         ${[
                             ['Copia la carpeta','Coloca <code>DiagramasMVC/</code> dentro de <code>htdocs/</code> (XAMPP) o el directorio raíz del servidor'],
                             ['Crea la base de datos','En phpMyAdmin crea una BD vacía y ejecuta <code>basededatos+info/Base/diagramas_MASTER_v33.sql</code>'],
-                            ['Configura la conexión','Edita <code>config/database.php</code> con host, nombre de BD, usuario y contraseña'],
+                            ['Configura la conexión','Edita <code>app/core/Database.php</code> con host, nombre de BD, usuario y contraseña'],
                             ['Verifica permisos','Asegúrate de que <code>public/uploads/</code> y <code>data/</code> son escribibles por el servidor web'],
                             ['Accede al sistema','Abre <code>http://localhost/DiagramasMVC/</code> — redirige a login automáticamente'],
                             ['Primer login','Usuarios de prueba incluidos en el SQL: <code>admin</code> / <code>alumno_prueba</code> / <code>maestro_prueba</code> con contraseña <code>password</code>'],
@@ -4391,7 +4391,7 @@ const TIPOS = {usecase:'Casos de Uso', class:'Clases', sequence:'Secuencia',acti
 // Escapa HTML especial para insertar datos de BD en el DOM de forma segura (previene XSS).
 function esc(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 // Convierte bytes a unidades legibles: 0→'0 B', 1500→'1.5 KB', 2000000→'1.9 MB'
-function formatBytes(b){ if(!b||b===0)return'0 B'; const k=1024,s=['B','KB','MB','GB'],i=Math.floor(Math.log(b)/Math.log(k)); return parseFloat((b/Math.pow(k,i)).toFixed(1))+' '+s[i]; }
+function formatBytes(b) { b=Number(b)||0; if(b<=0)return'0 B'; const k=1024,s=['B','KB','MB','GB'],i=Math.floor(Math.log(b)/Math.log(k)); return parseFloat((b/Math.pow(k,i)).toFixed(1))+' '+s[i]; }
 
 // Cargar sección inicial
 function toggleThemeDrawer() {

@@ -16,8 +16,8 @@ $tipoDiag = $tipo_diagrama ?? 'usecase';
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Editor API — DiagramasUML</title>
-<link rel="stylesheet" href="<?= BASE_URL ?>/public/assets/css/editor.css">
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+<link rel="stylesheet" href="<?= BASE_URL ?>/public/assets/css/style.css">
+<link rel="stylesheet" href="<?= Assets::bootstrapIcons() ?>">
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 body{display:flex;height:100vh;overflow:hidden;font-family:'Inter',system-ui,sans-serif;background:#0d0d1a;color:#e2e8f0}
@@ -75,7 +75,7 @@ body{display:flex;height:100vh;overflow:hidden;font-family:'Inter',system-ui,san
     <div id="editorContainer">
         <!-- The editor iframe loads the standard editor -->
         <iframe id="editorFrame"
-            src="<?= BASE_URL ?>/editor<?= $diagId ? '?id='.$diagId : '?tipo='.$tipoDiag ?>"
+            src="<?= BASE_URL ?>/editor<?= $diagId ? '?id='.(int)$diagId : '?tipo='.urlencode($tipoDiag) ?>"
             style="width:100%;height:100%;border:none"
             allow="fullscreen">
         </iframe>
@@ -134,8 +134,8 @@ function renderListado() {
         if (!diags.length) return;
         html += `<div class="section-label">${grupo}</div>`;
         diags.forEach(d => {
-            const active = d.id === _activoId ? ' active' : '';
-            html += `<div class="diag-item${active}" onclick="abrirDiagrama(${d.id},'${escHtml(d.titulo)}','${d.tipo_diagrama}')">
+            const active = Number(d.id) === _activoId ? ' active' : '';
+            html += `<div class="diag-item${active}" data-id="${Number(d.id)}" data-titulo="${escHtml(d.titulo)}" data-tipo="${escHtml(d.tipo_diagrama)}">
                 <div class="diag-icon">${iconSVG(d.tipo_diagrama, 26)}</div>
                 <div class="diag-info">
                     <div class="diag-title" title="${escHtml(d.titulo)}">${escHtml(d.titulo)}</div>
@@ -145,9 +145,11 @@ function renderListado() {
         });
     });
     list.innerHTML = html;
+    list.querySelectorAll('.diag-item').forEach(el => el.addEventListener('click', () =>
+        abrirDiagrama(Number(el.dataset.id), el.dataset.titulo, el.dataset.tipo)));
 }
 
-function escHtml(s) { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function escHtml(s) { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 
 function abrirDiagrama(id, titulo, tipo) {
     _activoId = id;
@@ -158,8 +160,11 @@ function abrirDiagrama(id, titulo, tipo) {
 }
 
 function crearNuevoDiagramaApi() {
-    const tipo = prompt('Tipo de diagrama:\n' + Object.values(TIPO_LABELS).join(', ').substring(0,200) + '\n\nEscribe el tipo (ej: class, usecase, sequence):') || 'usecase';
-    document.getElementById('editorFrame').src = BASE_URL + '/editor?tipo=' + tipo.trim();
+    const opciones = Object.keys(TIPO_LABELS).join(', ');
+    let tipo = (prompt('Tipo de diagrama (' + opciones + '):', 'usecase') || '').trim();
+    if (!tipo) return;
+    if (!TIPO_LABELS[tipo]) tipo = 'usecase';
+    document.getElementById('editorFrame').src = BASE_URL + '/editor?tipo=' + encodeURIComponent(tipo);
     document.getElementById('topTitle').textContent = 'Nuevo diagrama';
     document.getElementById('topTipo').textContent = TIPO_LABELS[tipo]||tipo;
     _activoId = null;

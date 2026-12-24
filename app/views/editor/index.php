@@ -1809,10 +1809,10 @@
         
         <div class="vr mx-2 bg-secondary"></div>
         
-        <button class="btn-toolbar" id="undoBtn" disabled onclick="editor.undo()">
+        <button class="btn-toolbar" id="undoBtn" disabled onclick="editor.undo()" title="Deshacer (Ctrl+Z)" aria-label="Deshacer">
             <i class="bi bi-arrow-counterclockwise"></i>
         </button>
-        <button class="btn-toolbar" id="redoBtn" disabled onclick="editor.redo()">
+        <button class="btn-toolbar" id="redoBtn" disabled onclick="editor.redo()" title="Rehacer (Ctrl+Y)" aria-label="Rehacer">
             <i class="bi bi-arrow-clockwise"></i>
         </button>
         
@@ -1860,6 +1860,9 @@
         </button>
         <button class="btn-toolbar" id="importBtn" onclick="abrirImportar()">
             <i class="bi bi-upload"></i> Importar
+        </button>
+        <button class="btn-toolbar" id="shortcutsBtn" onclick="mostrarAtajos()" title="Atajos de teclado (?)" aria-label="Atajos de teclado">
+            <i class="bi bi-keyboard"></i>
         </button>
 
 <!-- AI button moved to sidebar -->
@@ -2044,7 +2047,7 @@
                             <!-- Solo figuras, sin flechas -->
                         </div>
                         <div class="mt-2 small text-gray">
-                            <i class="bi bi-info-circle"></i> Arrastra las figuras al lienzo
+                            <i class="bi bi-info-circle"></i> Arrastra las figuras al lienzo o haz clic para agregarlas al centro
                         </div>
                         <div class="usecase-order-hint" id="usecaseOrderHint">
                             <i class="bi bi-exclamation-triangle-fill"></i>
@@ -2376,6 +2379,14 @@
                     <div class="small text-gray">
                         <i class="bi bi-info-circle"></i> Las versiones te permiten volver a estados anteriores del diagrama.
                     </div>
+                    <hr class="border-secondary">
+                    <div class="d-flex align-items-center justify-content-between mb-2">
+                        <span class="text-gray text-uppercase small fw-bold"><i class="bi bi-clock-history"></i> Historial</span>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="cargarHistorialVersiones()" title="Actualizar"><i class="bi bi-arrow-repeat"></i></button>
+                    </div>
+                    <div id="versionList" class="small" style="max-height:240px;overflow-y:auto">
+                        <div class="text-gray">Aún no hay versiones guardadas.</div>
+                    </div>
                 </div>
                 <div class="modal-footer border-dark-gray">
                     <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
@@ -2503,6 +2514,7 @@
     <script src="<?= Assets::bootstrapJs() ?>"></script>
     <script>window.BASE_URL = "<?= BASE_URL ?>";</script>
     <script src="<?= Assets::url('js/user-theme.js') ?>"></script>
+    <script src="<?= Assets::url('js/pdf-mini.js') ?>"></script>
     <script>window.BASE_URL = '<?= BASE_URL ?>';</script>
     <script>
         let diagramaId = <?php echo !empty($diagrama_id) ? (int)$diagrama_id : (!empty($diagrama_data['id']) ? (int)$diagrama_data['id'] : 'null'); ?>;
@@ -2889,20 +2901,7 @@
                 canvas.addEventListener('touchmove', (e) => this.handleTouchMove(e));
                 canvas.addEventListener('touchend', (e) => this.handleTouchEnd(e));
 
-                document.addEventListener('keydown', (e) => {
-                    if (e.ctrlKey && e.key === 'z') {
-                        e.preventDefault();
-                        this.undo();
-                    } else if (e.ctrlKey && e.key === 'y') {
-                        e.preventDefault();
-                        this.redo();
-                    } else if (e.key === 'Delete') {
-                        this.deleteSelected();
-                    } else if (e.ctrlKey && e.key === 's') {
-                        e.preventDefault();
-                        this.guardar();
-                    }
-                });
+                document.addEventListener('keydown', (e) => this.handleShortcut(e));
 
                 window.addEventListener('beforeunload', (e) => {
                     if (this.unsavedChanges) {
@@ -3053,6 +3052,9 @@
                             type: shape.type
                         }));
                     });
+                    // Clic (o toque) en la figura = agregarla al centro del lienzo, sin arrastrar
+                    shapeEl.title = (shapeEl.title ? shapeEl.title + ' · ' : '') + 'Clic para agregar al centro, o arrástrala al lienzo';
+                    shapeEl.addEventListener('click', () => this.agregarFiguraAlCentro(shape.type));
                     
                     container.appendChild(shapeEl);
                 });
@@ -3385,13 +3387,8 @@
             handleDrop(e) {
                 e.preventDefault();
                 const data = JSON.parse(e.dataTransfer.getData('text/plain'));
-                const rect = e.currentTarget.getBoundingClientRect();
-                // Ajustar coordenadas de drop por zoom y pan
-                const z    = (typeof _zoom !== 'undefined') ? _zoom : 1;
-                const pX   = (typeof _panX !== 'undefined') ? _panX : 0;
-                const pY   = (typeof _panY !== 'undefined') ? _panY : 0;
-                const dropX = (e.clientX - rect.left - pX) / z;
-                const dropY = (e.clientY - rect.top  - pY) / z;
+                // Coordenadas del diagrama (el rectángulo del lienzo ya incluye desplazamiento y zoom)
+                const { x: dropX, y: dropY } = this.getCanvasPos(e);
 
                 // ── Validaciones por tipo de diagrama ──────────────────
                 if (!this._validarInsercion(data.type)) return;
@@ -3620,7 +3617,11 @@
             }
 
             generateNodeId(type) {
-                return `${type}_${this.nodeIdCounter++}`;
+                // Nunca repetir un id que ya existe (p. ej. al abrir un diagrama guardado o importado)
+                let id;
+                do { id = `${type}_${this.nodeIdCounter++}`; }
+                while (this.nodes.some(n => n.id === id));
+                return id;
             }
 
             getDefaultName(type) {
@@ -4969,6 +4970,23 @@
                 }
             }
 
+            /** Elemento del lienzo (lo usan la selección múltiple y los puntos de control). */
+            get canvas() {
+                return document.getElementById('diagramCanvas');
+            }
+
+            /**
+             * Convierte la posición del ratón a coordenadas del diagrama.
+             * El lienzo vive dentro de #canvasViewport, que ya tiene aplicado el
+             * desplazamiento y el zoom, así que basta con su rectángulo y el zoom.
+             */
+            getCanvasPos(e) {
+                const rect = this.canvas.getBoundingClientRect();
+                const z = (typeof _zoom !== 'undefined' && _zoom) ? _zoom : 1;
+                const src = (e.touches && e.touches[0]) || (e.changedTouches && e.changedTouches[0]) || e;
+                return { x: (src.clientX - rect.left) / z, y: (src.clientY - rect.top) / z };
+            }
+
             selectNode(node) {
                 this.selectedNode = node;
                 this.selectedConnection = null;
@@ -5745,6 +5763,125 @@
                 this.unsavedChanges = true;
             }
 
+            // ════════════════════════════════════════════════════════
+            // ATAJOS DE TECLADO
+            //  Ctrl+Z deshacer · Ctrl+Y / Ctrl+Shift+Z rehacer · Ctrl+S guardar
+            //  Supr/Retroceso eliminar · Ctrl+C copiar · Ctrl+V pegar
+            //  Ctrl+D duplicar · Flechas mover (Shift = 10 px) · Esc deseleccionar
+            //  (Cmd en Mac funciona igual que Ctrl)
+            // ════════════════════════════════════════════════════════
+            handleShortcut(e) {
+                const t = e.target;
+                const escribiendo = t && (t.isContentEditable ||
+                    ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
+                const mod = e.ctrlKey || e.metaKey;
+                const k = (e.key || '').toLowerCase();
+
+                // Guardar funciona incluso escribiendo en un campo
+                if (mod && k === 's') { e.preventDefault(); this.guardar(); return; }
+                // Mientras se escribe en un campo, el teclado es del campo
+                if (escribiendo) return;
+                // Con un modal abierto no tocar el diagrama
+                if (document.querySelector('.modal.show, #_exportPanel, #_shortcutsPanel')) return;
+
+                if (mod && k === 'z' && !e.shiftKey) { e.preventDefault(); this.undo(); return; }
+                if (mod && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); this.redo(); return; }
+                if (mod && k === 'c') { if (this.copiarSeleccion()) e.preventDefault(); return; }
+                if (mod && k === 'v') { if (this.pegarPortapapeles()) e.preventDefault(); return; }
+                if (mod && k === 'd') { e.preventDefault(); this.duplicarSeleccion(); return; }
+                if (e.key === 'Delete' || e.key === 'Backspace') {
+                    if (this.selectedNode || this.selectedConnection) { e.preventDefault(); this.deleteSelected(); }
+                    return;
+                }
+                if (e.key === 'Escape') {
+                    if (this.selectedNode || this.selectedConnection) {
+                        this.selectedNode = null; this.selectedConnection = null;
+                        const db = document.getElementById('deleteConnBtn'); if (db) db.style.display = 'none';
+                        this.render(); this.updatePropertiesPanel && this.updatePropertiesPanel();
+                    }
+                    return;
+                }
+                if (e.key === '?' && !mod) { e.preventDefault(); mostrarAtajos(); return; }
+                const flechas = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+                if (flechas[e.key] && this.selectedNode && !mod) {
+                    e.preventDefault();
+                    const paso = e.shiftKey ? 10 : 1;
+                    this.selectedNode.x += flechas[e.key][0] * paso;
+                    this.selectedNode.y += flechas[e.key][1] * paso;
+                    this.render();
+                    this.unsavedChanges = true;
+                    clearTimeout(this._moverTimer);   // un solo paso de historial por ráfaga de flechas
+                    this._moverTimer = setTimeout(() => this.pushToHistory(), 400);
+                }
+            }
+
+            /** Copia el elemento seleccionado a un portapapeles interno. */
+            copiarSeleccion() {
+                if (!this.selectedNode) return false;
+                this._portapapeles = JSON.parse(JSON.stringify(this.selectedNode));
+                this._pegados = 0;
+                mostrarAutoSave('Elemento copiado (Ctrl+V para pegar)');
+                return true;
+            }
+
+            /** Pega una copia desplazada del último elemento copiado. */
+            pegarPortapapeles() {
+                if (!this._portapapeles) return false;
+                this._pegados = (this._pegados || 0) + 1;
+                this._insertarCopia(this._portapapeles, 20 * this._pegados);
+                return true;
+            }
+
+            /** Duplica el elemento seleccionado junto a él. */
+            duplicarSeleccion() {
+                if (!this.selectedNode) return;
+                this._insertarCopia(this.selectedNode, 20);
+            }
+
+            _insertarCopia(original, desplazamiento) {
+                if (!this._validarInsercion(original.type)) return;
+                const copia = JSON.parse(JSON.stringify(original));
+                copia.id = this.generateNodeId(original.type);
+                copia.x = (original.x || 0) + desplazamiento;
+                copia.y = (original.y || 0) + desplazamiento;
+                // Las copias no se quedan "dentro" de otro elemento por accidente
+                delete copia.parentId;
+                this.nodes.push(copia);
+                this.selectedNode = copia;
+                this.selectedConnection = null;
+                this.render();
+                this.updatePropertiesPanel && this.updatePropertiesPanel();
+                this._updateUsecaseShapeStates && this._updateUsecaseShapeStates();
+                this.pushToHistory();
+                this.unsavedChanges = true;
+            }
+
+            /** Agrega una figura en el centro de lo que se ve del lienzo (clic en la paleta). */
+            agregarFiguraAlCentro(type) {
+                const cont = document.getElementById('canvasContainer') || this.canvas;
+                const rect = cont.getBoundingClientRect();
+                const centro = this.getCanvasPos({ clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 });
+                // Pequeño desplazamiento para que varias figuras seguidas no queden encimadas
+                this._centroOffset = ((this._centroOffset || 0) + 24) % 120;
+                const cx = centro.x - this.getDefaultWidth(type) / 2 + this._centroOffset;
+                const cy = centro.y - this.getDefaultHeight(type) / 2 + this._centroOffset;
+                if (!this._validarInsercion(type)) return;
+                const node = {
+                    id: this.generateNodeId(type), x: cx, y: cy,
+                    text: this.getDefaultName(type), type: type,
+                    width: this.getDefaultWidth(type), height: this.getDefaultHeight(type),
+                    color: this.getColorForType(type), attributes: '', methods: ''
+                };
+                this._posicionarNodo(node, cx, cy);
+                this.nodes.push(node);
+                this.selectedNode = node;
+                this.render();
+                this.updatePropertiesPanel && this.updatePropertiesPanel();
+                this._updateUsecaseShapeStates();
+                this.pushToHistory();
+                this.unsavedChanges = true;
+            }
+
             deleteSelected() {
                 // ── Eliminar conexión seleccionada ────────────────────
                 if (this.selectedConnection) {
@@ -5970,6 +6107,9 @@
                         }
                         if (result.nueva_version) {
                             document.getElementById('versionNum').textContent = result.nueva_version;
+                        }
+                        if (result.titulo && tituloEl && result.titulo !== titulo) {
+                            tituloEl.textContent = result.titulo;   // el servidor le dio un nombre libre
                         }
                         
                         return true;
@@ -6260,6 +6400,30 @@
             if (editor) editor.guardar();
         }
 
+        // ── Panel de atajos de teclado (botón ⌨ o tecla ?) ─────────────
+        function mostrarAtajos() {
+            if (document.getElementById('_shortcutsPanel')) { cerrarAtajos(); return; }
+            const filas = [
+                ['Ctrl + S', 'Guardar'], ['Ctrl + Z', 'Deshacer'], ['Ctrl + Y  /  Ctrl + Shift + Z', 'Rehacer'],
+                ['Ctrl + C  /  Ctrl + V', 'Copiar y pegar el elemento seleccionado'], ['Ctrl + D', 'Duplicar el elemento seleccionado'],
+                ['Supr  /  Retroceso', 'Eliminar el elemento o la relación seleccionada'], ['Flechas', 'Mover el elemento 1 px (con Shift, 10 px)'],
+                ['Esc', 'Quitar la selección'], ['Ctrl + rueda  /  Ctrl + + / -', 'Acercar y alejar'], ['Ctrl + 0', 'Zoom al 100 %'],
+                ['Clic en una figura', 'Agregarla al centro del lienzo'], ['?', 'Mostrar u ocultar esta ayuda'],
+            ];
+            const p = document.createElement('div');
+            p.id = '_shortcutsPanel';
+            p.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:99000;display:flex;align-items:center;justify-content:center';
+            p.innerHTML = '<div style="background:#1a1a2e;color:#e2e8f0;border:1px solid #2a2a4a;border-radius:14px;padding:20px 24px;width:min(520px,92vw);box-shadow:0 20px 50px rgba(0,0,0,.6)">'
+                + '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px"><strong><i class="bi bi-keyboard me-2"></i>Atajos de teclado</strong>'
+                + '<button type="button" onclick="cerrarAtajos()" style="background:none;border:none;color:#94a3b8;font-size:1.2rem;cursor:pointer" aria-label="Cerrar">&times;</button></div>'
+                + '<table style="width:100%;font-size:.85rem">' + filas.map(f => '<tr><td style="padding:4px 10px 4px 0;white-space:nowrap"><kbd style="background:#2a2a4a;border-radius:5px;padding:2px 6px;font-size:.78rem">' + f[0] + '</kbd></td><td style="padding:4px 0;color:#cbd5e1">' + f[1] + '</td></tr>').join('') + '</table>'
+                + '<div style="margin-top:10px;font-size:.72rem;color:#64748b">En Mac usa Cmd en lugar de Ctrl. Los atajos no actúan mientras escribes en un campo.</div></div>';
+            p.addEventListener('click', ev => { if (ev.target === p) cerrarAtajos(); });
+            document.body.appendChild(p);
+        }
+        function cerrarAtajos() { document.getElementById('_shortcutsPanel')?.remove(); }
+        document.addEventListener('keydown', ev => { if (ev.key === 'Escape') cerrarAtajos(); });
+
         function aplicarPropiedades() {
             if (editor) editor.aplicarPropiedades();
         }
@@ -6269,14 +6433,76 @@
         }
 
         function mostrarModalVersion() {
-            const modal = new bootstrap.Modal(document.getElementById('versionModal'));
+            const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('versionModal'));
+            document.getElementById('versionComentario').value = '';
             modal.show();
+            cargarHistorialVersiones();
         }
 
-        function guardarVersion() {
-            const comentario = document.getElementById('versionComentario').value;
-            bootstrap.Modal.getInstance(document.getElementById('versionModal')).hide();
-            if (editor) editor.guardar();
+        // Guarda el diagrama y deja una "foto" con nombre en el historial
+        async function guardarVersion() {
+            if (!editor) return;
+            const comentario = document.getElementById('versionComentario').value.trim();
+            const ok = await editor.guardar();
+            if (!ok || !diagramaId) return;
+            try {
+                const r = await fetch('<?= BASE_URL ?>/api/diagramas/version', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id: diagramaId, comentario })
+                });
+                const j = await r.json();
+                if (j.success) {
+                    mostrarAutoSave('Versión v' + j.version + ' guardada');
+                    document.getElementById('versionComentario').value = '';
+                    cargarHistorialVersiones();
+                } else {
+                    mostrarAutoSave('Error: ' + (j.error || 'no se pudo guardar la versión'), 'error');
+                }
+            } catch (e) { mostrarAutoSave('Error de conexión', 'error'); }
+        }
+
+        async function cargarHistorialVersiones() {
+            const box = document.getElementById('versionList');
+            if (!box) return;
+            if (!diagramaId) { box.innerHTML = '<div class="text-gray">Guarda el diagrama para empezar su historial.</div>'; return; }
+            box.innerHTML = '<div class="text-gray">Cargando…</div>';
+            try {
+                const r = await fetch('<?= BASE_URL ?>/api/diagramas/versiones?id=' + encodeURIComponent(diagramaId));
+                const j = await r.json();
+                const vs = (j.success && j.versiones) || [];
+                if (!vs.length) { box.innerHTML = '<div class="text-gray">Aún no hay versiones guardadas.</div>'; return; }
+                box.innerHTML = vs.map(v => `
+                    <div class="d-flex align-items-center gap-2 py-1 border-bottom border-secondary">
+                        <span class="badge bg-secondary">v${Number(v.version)}</span>
+                        <div class="flex-grow-1" style="min-width:0">
+                            <div class="text-truncate">${escHtml(v.comentario || '')}</div>
+                            <div class="text-gray" style="font-size:.7rem">${escHtml(v.fecha_guardado || '')}</div>
+                        </div>
+                        <button type="button" class="btn btn-sm btn-outline-info" onclick="restaurarVersion(${Number(v.version)})" title="Cargar esta versión en el lienzo">
+                            <i class="bi bi-arrow-counterclockwise"></i> Restaurar
+                        </button>
+                    </div>`).join('');
+            } catch (e) { box.innerHTML = '<div class="text-danger">No se pudo cargar el historial.</div>'; }
+        }
+
+        // Carga una versión en el lienzo. No se pierde nada: se puede deshacer y hay que guardar para conservarla.
+        async function restaurarVersion(v) {
+            if (!editor || !diagramaId) return;
+            if (!confirm('¿Cargar la versión v' + v + ' en el lienzo? Podrás deshacerlo con Ctrl+Z; guarda para conservarla.')) return;
+            try {
+                const r = await fetch('<?= BASE_URL ?>/api/diagramas/version?id=' + encodeURIComponent(diagramaId) + '&v=' + encodeURIComponent(v));
+                const j = await r.json();
+                if (!j.success) { mostrarAutoSave('Error: ' + (j.error || 'versión no encontrada'), 'error'); return; }
+                const c = j.version.contenido || {};
+                editor.nodes = c.nodes || [];
+                editor.connections = c.connections || [];
+                editor.selectedNode = null; editor.selectedConnection = null;
+                editor.render();
+                editor.pushToHistory();
+                editor.unsavedChanges = true;
+                bootstrap.Modal.getInstance(document.getElementById('versionModal'))?.hide();
+                mostrarAutoSave('Versión v' + v + ' cargada. Guarda para conservarla.');
+            } catch (e) { mostrarAutoSave('Error de conexión', 'error'); }
         }
 
         function exportarDiagrama() {
@@ -6510,10 +6736,18 @@
                     }, 'image/png');
                 } else {
                     // PDF con tamaño de hoja opcional
-                    const imgData  = canvas.toDataURL('image/png');
+                    // JPEG sobre fondo blanco (el PDF no maneja transparencia)
+                    const lienzoPdf = document.createElement('canvas');
+                    lienzoPdf.width = canvas.width; lienzoPdf.height = canvas.height;
+                    const cPdf = lienzoPdf.getContext('2d');
+                    cPdf.fillStyle = bg === 'transparent' ? '#ffffff' : bg;
+                    cPdf.fillRect(0, 0, lienzoPdf.width, lienzoPdf.height);
+                    cPdf.drawImage(canvas, 0, 0);
+                    const imgData  = lienzoPdf.toDataURL('image/jpeg', 0.92);
                     const pageSize = document.querySelector('[name=expPageSize]:checked')?.value || 'libre';
                     const landscape = document.getElementById('_expLandscape')?.checked || false;
-                    const jsPDF    = window.jsPDF || window.jspdf?.jsPDF;
+                    // jsPDF si existe; si no, el generador propio (funciona sin internet)
+                    const jsPDF    = window.jsPDF || window.jspdf?.jsPDF || window.MiniPDF;
 
                     // Dimensiones en mm de los tamaños estándar
                     const pageSizes = {
@@ -6529,13 +6763,13 @@
                             const pwMm = totalW / scale / 3.7795;
                             const phMm = totalH / scale / 3.7795;
                             pdf = new jsPDF({ orientation: orient, unit: 'mm', format: [pwMm, phMm] });
-                            pdf.addImage(imgData, 'PNG', 0, 0, pwMm, phMm);
+                            pdf.addImage(imgData, 'JPEG', 0, 0, pwMm, phMm);
                         } else {
                             // Tamaño estándar — ajustar el diagrama dentro de la hoja
                             let [pw, ph] = pageSizes[pageSize] || [210, 297];
                             const orient = landscape ? 'landscape' : (totalW > totalH ? 'landscape' : 'portrait');
-                            if (landscape) [pw, ph] = [Math.max(pw,ph), Math.min(pw,ph)];
-                            pdf = new jsPDF({ orientation: orient, unit: 'mm', format: pageSize === 'a4' || pageSize === 'a3' ? pageSize : [pw, ph] });
+                            if (orient === 'landscape') [pw, ph] = [Math.max(pw,ph), Math.min(pw,ph)];
+                            pdf = new jsPDF({ orientation: orient, unit: 'mm', format: [pw, ph] });
 
                             // Calcular escala para que quepa en la hoja con margen de 10mm
                             const marginMm = 10;
@@ -6548,7 +6782,7 @@
                             const finalH = diagHmm * scaleF;
                             const offX = (availW - finalW) / 2 + marginMm;
                             const offY = (availH - finalH) / 2 + marginMm;
-                            pdf.addImage(imgData, 'PNG', offX, offY, finalW, finalH);
+                            pdf.addImage(imgData, 'JPEG', offX, offY, finalW, finalH);
                         }
                         pdf.save(sanitizarNombre(titulo) + '.pdf');
                     } else {
@@ -6962,9 +7196,11 @@
         function mostrarAutoSave(mensaje, tipo = 'success') {
             const indicator = document.getElementById('autoSaveIndicator');
             if (!indicator) return;
-            indicator.innerHTML = `<i class="bi bi-${tipo === 'success' ? 'check-circle-fill text-success' : 'exclamation-circle-fill text-danger'}"></i> ${mensaje}`;
+            indicator.innerHTML = `<i class="bi bi-${tipo === 'success' ? 'check-circle-fill text-success' : 'exclamation-circle-fill text-danger'}"></i> <span></span>`;
+            indicator.querySelector('span').textContent = mensaje;   // texto, nunca HTML
+            clearTimeout(indicator._t);
             indicator.style.display = 'block';
-            setTimeout(() => { indicator.style.display = 'none'; }, 3000);
+            indicator._t = setTimeout(() => { indicator.style.display = 'none'; }, tipo === 'success' ? 3000 : 6000);
         }
         // ══════════════════════════════════════════════════════════════
         // IMPORTACIÓN
@@ -7218,7 +7454,7 @@
             return filename.replace(/\.[^/.]+$/, '');
         }
         function escHtml(s) {
-            return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+            return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
         }
         function formatBytes(b) {
             if (b < 1024) return b + ' B';
@@ -7627,8 +7863,7 @@ async function handleCtxFile(file) {
             // Simple PDF text extraction: grab strings between BT and ET markers
             const str = new TextDecoder('latin1').decode(u8);
             const matches = [...str.matchAll(/BT\s*(.*?)\s*ET/gs)].map(m=>m[1]);
-            _ctxText = matches.join('
-').replace(/\(([^)]+)\)/g,'$1').slice(0, 8000);
+            _ctxText = matches.join('\n').replace(/\(([^)]+)\)/g,'$1').slice(0, 8000);
             statusEl.style.color   = _ctxText.length > 100 ? '#10b981' : '#f59e0b';
             statusEl.textContent   = _ctxText.length > 100
                 ? `✓ ${file.name} extraído`

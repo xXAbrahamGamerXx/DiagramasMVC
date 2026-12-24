@@ -1,17 +1,16 @@
 # Archivos de los usuarios (se crean al usar el sistema)
 public/uploads/*
 !public/uploads/.gitkeep
+!public/uploads/.htaccess
 public/proyectos/*
 !public/proyectos/.gitkeep
+!public/proyectos/.htaccess
 
 # Datos del servidor: logs, llaves y archivos de emergencia
 data/*
 !data/.htaccess
 !data/.gitkeep
 config/.emergency.key
-
-# Dependencias descargadas con instalar_offline.php
-public/assets/vendor/
 
 # API en Node
 api/diagramas-api/node_modules/

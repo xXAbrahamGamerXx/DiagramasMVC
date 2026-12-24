@@ -273,7 +273,7 @@ function loading() {
     document.getElementById('contentArea').innerHTML = `<div class="text-center py-5"><div class="spinner-border text-primary"></div><div style="color:var(--txt-muted);margin-top:10px;font-size:.83rem">Cargando…</div></div>`;
 }
 function esc(s) { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
-function formatBytes(b) { if(!b||b===0)return'0 B';const k=1024,s=['B','KB','MB','GB'],i=Math.floor(Math.log(b)/Math.log(k));return parseFloat((b/Math.pow(k,i)).toFixed(1))+' '+s[i]; }
+function formatBytes(b) { b=Number(b)||0; if(b<=0)return'0 B';const k=1024,s=['B','KB','MB','GB'],i=Math.floor(Math.log(b)/Math.log(k));return parseFloat((b/Math.pow(k,i)).toFixed(1))+' '+s[i]; }
 function rolBadge(r) { return `<span class="badge-${r}">${r}</span>`; }
 function toggleTheme() {
     document.body.classList.toggle('light-theme');

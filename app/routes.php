@@ -44,6 +44,9 @@ $router->post('/api/diagramas/rename',      'DashboardController', 'rename');
 $router->get('/editor',                     'EditorController', 'index');
 $router->post('/api/diagramas/save',        'EditorController', 'save');
 $router->get('/api/diagramas/load',         'EditorController', 'load');
+$router->get('/api/diagramas/versiones',    'EditorController', 'listarVersiones');
+$router->get('/api/diagramas/version',      'EditorController', 'obtenerVersion');
+$router->post('/api/diagramas/version',     'EditorController', 'crearVersion');
 
 // ── Panel Maestro ─────────────────────────────────────────────────────
 $router->get('/maestro',     'MaestroController', 'index');

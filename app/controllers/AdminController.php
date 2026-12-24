@@ -60,7 +60,12 @@ class AdminController extends Controller {
             $roleCheck = $sRole->fetchColumn();
         } catch (Exception $e) { /* si BD no conecta, dejamos pasar para configurar BD */ }
 
-        if ($roleCheck !== null && $roleCheck !== 'admin') {
+        // Si la BD respondió, manda su rol. Si no respondió (por ejemplo, para
+        // configurar la conexión), solo pasa quien inició sesión como admin.
+        $esAdmin = ($roleCheck !== null && $roleCheck !== false)
+            ? ($roleCheck === 'admin')
+            : SessionManager::esAdmin();
+        if (!$esAdmin) {
             echo json_encode(['success' => false, 'error' => 'Se requiere rol admin']); exit();
         }
 
@@ -178,10 +183,18 @@ class AdminController extends Controller {
                     break;
 
                 case 'guardar_svg':
-                    $ruta      = trim($body['ruta'] ?? '');
-                    $contenido = $body['contenido'] ?? '';
-                    if (!$ruta || strpos($ruta,'..') !== false) throw new Exception('Ruta inválida');
-                    $fullPath = BASE_PATH . '/' . ltrim($ruta, '/');
+                    $ruta      = str_replace('\\', '/', trim($body['ruta'] ?? ''));
+                    $contenido = (string)($body['contenido'] ?? '');
+                    // Solo íconos SVG dentro de public/assets/img/
+                    $ruta = ltrim($ruta, '/');
+                    if (!$ruta || strpos($ruta,'..') !== false
+                        || !preg_match('#^public/assets/img/[A-Za-z0-9_\-/]+\.svg$#', $ruta)) {
+                        throw new Exception('Ruta inválida: solo se pueden guardar SVG en public/assets/img/');
+                    }
+                    if (stripos($contenido, '<svg') === false || stripos($contenido, '<?php') !== false) {
+                        throw new Exception('El contenido no es un SVG válido');
+                    }
+                    $fullPath = BASE_PATH . '/' . $ruta;
                     if (!file_put_contents($fullPath, $contenido)) throw new Exception('No se pudo escribir el archivo');
                     echo json_encode(['success' => true]);
                     break;
@@ -385,12 +398,18 @@ class AdminController extends Controller {
                     $db2  = trim($body['db']   ?? 'diagramas_db');
                     $user = trim($body['user'] ?? 'root');
                     $pass = $body['pass'] ?? '';
+                    // Solo caracteres normales en host, base y usuario (se escriben en código PHP)
+                    foreach (['host'=>$host, 'base'=>$db2, 'usuario'=>$user] as $campo => $valor) {
+                        if (!preg_match('/^[A-Za-z0-9_.\-:]+$/', $valor)) {
+                            echo json_encode(['success' => false, 'error' => "El $campo tiene caracteres no permitidos"]); exit();
+                        }
+                    }
                     try {
                         new PDO("mysql:host=$host;dbname=$db2;charset=utf8mb4", $user, $pass, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
                     } catch (Exception $e) {
                         echo json_encode(['success' => false, 'error' => 'Conexión fallida: ' . $e->getMessage()]); break;
                     }
-                    $passEsc  = addslashes($pass);
+                    $passEsc  = str_replace(['\\', "'"], ['\\\\', "\\'"], (string)$pass);
                     $content  = "<?php\n/**\n * app/core/Database.php — Generado por Panel de Administración\n */\nclass Database {\n";
                     $content .= "    private \$host     = '$host';\n";
                     $content .= "    private \$db_name  = '$db2';\n";
@@ -790,13 +809,15 @@ class AdminController extends Controller {
                     $page = max(1,(int)($_GET['pagina']??1));
                     $filtro = '%'.($_GET['filtro']??'').'%';
                     $offset = ($page-1)*15;
-                    $st = $conn->prepare("SELECT d.*,u.username,u.nombre_completo,u.rol FROM diagramas d
+                    $st = $conn->prepare("SELECT d.id,d.usuario_id,d.titulo,d.descripcion,d.tipo_diagrama,d.version,d.archivo_tamano,d.etiquetas,d.compartido,d.fecha_creacion,d.fecha_modificacion,u.username,u.nombre_completo,u.rol FROM diagramas d
                         JOIN usuarios u ON d.usuario_id=u.id
-                        WHERE d.titulo LIKE :f OR u.username LIKE :f OR u.nombre_completo LIKE :f
+                        WHERE d.titulo LIKE :f1 OR u.username LIKE :f2 OR u.nombre_completo LIKE :f3
                         ORDER BY d.fecha_modificacion DESC LIMIT 15 OFFSET :off");
-                    $st->execute([':f'=>$filtro,':off'=>$offset]);
-                    $total = $conn->prepare("SELECT COUNT(*) FROM diagramas d JOIN usuarios u ON d.usuario_id=u.id WHERE d.titulo LIKE :f OR u.username LIKE :f OR u.nombre_completo LIKE :f");
-                    $total->execute([':f'=>$filtro]);
+                    $st->bindValue(':f1', $filtro); $st->bindValue(':f2', $filtro); $st->bindValue(':f3', $filtro);
+                    $st->bindValue(':off', (int)$offset, PDO::PARAM_INT);
+                    $st->execute();
+                    $total = $conn->prepare("SELECT COUNT(*) FROM diagramas d JOIN usuarios u ON d.usuario_id=u.id WHERE d.titulo LIKE :f1 OR u.username LIKE :f2 OR u.nombre_completo LIKE :f3");
+                    $total->execute([':f1'=>$filtro, ':f2'=>$filtro, ':f3'=>$filtro]);
                     echo json_encode(['success'=>true,'diagramas'=>$st->fetchAll(PDO::FETCH_ASSOC),'total'=>(int)$total->fetchColumn()]);
                     break;
                 case 'mis_diagramas':
@@ -815,7 +836,8 @@ class AdminController extends Controller {
                     break;
                 case 'alumnos_grupo':
                     $gid = (int)($_GET['grupo_id']??0);
-                    $st = $conn->prepare("SELECT u.*,(SELECT COUNT(*) FROM diagramas WHERE usuario_id=u.id) AS num_diagramas
+                    $st = $conn->prepare("SELECT u.id,u.username,u.email,u.nombre_completo,u.rol,u.activo,u.fecha_registro,u.ultimo_acceso,
+                        (SELECT COUNT(*) FROM diagramas WHERE usuario_id=u.id) AS num_diagramas
                         FROM usuarios u JOIN grupo_alumnos ga ON u.id=ga.alumno_id WHERE ga.grupo_id=:g");
                     $st->execute([':g'=>$gid]);
                     echo json_encode(['success'=>true,'alumnos'=>$st->fetchAll(PDO::FETCH_ASSOC)]);
@@ -842,12 +864,8 @@ class AdminController extends Controller {
                     break;
                 case 'instalar_tabla_api':
                     // Intentar primero el nuevo editor-api schema (V47)
-                    $sqlFile = dirname(__DIR__, 2) . '/editor-api/database/editor_api_schema.sql';
-                    if (!file_exists($sqlFile)) {
-                        // Fallback al schema antiguo
-                        $sqlFile = dirname(__DIR__, 2) . '/diagramas-api/database/diagramas_api_tabla.sql';
-                    }
-                    $sql = $sqlFile ? @file_get_contents($sqlFile) : false;
+                    $sqlFile = ROOT_PATH . '/api/diagramas-api/database/diagramas_api_tabla.sql';
+                    $sql = file_exists($sqlFile) ? @file_get_contents($sqlFile) : false;
                     if (!$sql) throw new Exception('No se encontró el archivo SQL de la API');
                     // Quitar sentencia USE para no cambiar de BD
                     $sql = preg_replace('/^USE\s+\w+;/mi', '', $sql);

@@ -35,14 +35,31 @@ define('PUBLIC_PATH', ROOT_PATH . '/public');
 if (!defined('BASE_URL')) {
     $scheme  = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
     $host    = $_SERVER['HTTP_HOST'] ?? 'localhost';
-    $docRoot = rtrim(str_replace('\\', '/', realpath($_SERVER['DOCUMENT_ROOT'] ?? '')), '/');
-    $selfDir = rtrim(str_replace('\\', '/', realpath(ROOT_PATH)), '/');
-    $subPath = str_replace($docRoot, '', $selfDir);
+    // index.php vive en la raíz del proyecto, así que la carpeta de SCRIPT_NAME
+    // es la URL base. Funciona también con enlaces simbólicos, Alias y VirtualHost.
+    $script  = str_replace('\\', '/', $_SERVER['SCRIPT_NAME'] ?? '');
+    if ($script !== '' && basename($script) === 'index.php') {
+        $subPath = rtrim(dirname($script), '/');
+    } else {
+        $docRoot = rtrim(str_replace('\\', '/', (string)realpath($_SERVER['DOCUMENT_ROOT'] ?? '')), '/');
+        $selfDir = rtrim(str_replace('\\', '/', (string)realpath(ROOT_PATH)), '/');
+        $subPath = ($docRoot !== '' && strpos($selfDir, $docRoot) === 0) ? substr($selfDir, strlen($docRoot)) : '';
+    }
+    if ($subPath === '/' || $subPath === '.') { $subPath = ''; }
     define('BASE_URL', $scheme . '://' . $host . $subPath);
 }
 
 // ── Iniciar sesión ────────────────────────────────────────────────────
 if (session_status() === PHP_SESSION_NONE) {
+    // Cookie de sesión no accesible desde JavaScript y no enviada desde otros sitios
+    // (SameSite=Lax protege los formularios y la API contra peticiones de otras páginas)
+    session_set_cookie_params([
+        'lifetime' => 0,
+        'path'     => '/',
+        'httponly' => true,
+        'samesite' => 'Lax',
+        'secure'   => (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off'),
+    ]);
     session_start();
 }
 

@@ -7,6 +7,8 @@ API actualizada para usar la tabla paralela `diagramas_api`.
 
 ## Paso 1 — Crear las tablas en MySQL
 
+Si ya importaste el script principal `basededatos+info/Base/diagramas_MASTER_v33.sql`, estas tablas ya existen y puedes saltar este paso.
+
 1. Abre **phpMyAdmin**
 2. Selecciona la base de datos **diagramas_db**
 3. Ve a la pestaña **SQL**
