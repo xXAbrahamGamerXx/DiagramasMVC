@@ -1,0 +1,1 @@
+generar_svg.php crea automáticamente las imágenes SVG de las figuras de cada tipo de diagrama. Se ejecuta una sola vez desde la carpeta raíz del proyecto; el editor usa esas imágenes para dibujar las figuras.
